@@ -1,0 +1,11 @@
+[theme]
+base = "dark"
+primaryColor = "#6366F1"
+backgroundColor = "#0B1120"
+secondaryBackgroundColor = "#131C31"
+textColor = "#F1F5F9"
+borderColor = "#243044"
+baseRadius = "0.625rem"
+showWidgetBorder = true
+showSidebarBorder = true
+chartCategoricalColors = ["#60A5FA", "#34D399", "#F472B6", "#F87171", "#A78BFA", "#FBBF24"]
