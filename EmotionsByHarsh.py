@@ -1,635 +1,669 @@
-# EmotionsByHarsh.py — cleaned, fixed indentation, duplicates removed, features kept
+# EmotionsByHarsh.py â€” Emotion Studio v2
+# Clean, modular Streamlit dashboard for 6-class emotion classification.
+# Author: Harsh Raundal (https://github.com/BlacklegCODE)
+
+import html
 import os
-import io
 import time
-import streamlit as st
-import pandas as pd
+
 import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
-from sklearn.linear_model import LogisticRegression
-from sklearn.feature_extraction.text import HashingVectorizer, TfidfVectorizer
-from sklearn.dummy import DummyClassifier
-from sklearn.linear_model import SGDClassifier
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import math
+import streamlit as st
+from sklearn.decomposition import TruncatedSVD
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.dummy import DummyClassifier
+from sklearn.feature_extraction.text import HashingVectorizer, TfidfVectorizer
+from sklearn.linear_model import SGDClassifier
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
+from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.model_selection import train_test_split
 
-# ---------------- Config ----------------
-st.set_page_config(page_title="Emotion Studio", layout="wide", initial_sidebar_state="expanded")
+# ---------------- Configuration & Palette ----------------
+st.set_page_config(
+    page_title="Emotion Studio",
+    page_icon="ðŸ§ ",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
 CSV_PATH = "emotions.csv.gz"
-AUTHOR_TEXT = "Code Author — Harsh Raundal"
+AUTHOR_TEXT = "Code Author â€” Harsh Raundal"
 AUTHOR_LINK = "https://github.com/BlacklegCODE"
-EMOTION_MAP = {0: "sadness", 1: "joy", 2: "love", 3: "anger", 4: "fear", 5: "surprise"}
-# --- emojis ---
+
+EMOTION_MAP = {
+    0: "sadness",
+    1: "joy",
+    2: "love",
+    3: "anger",
+    4: "fear",
+    5: "surprise",
+}
 EMOJI_MAP = {
-    0: "😢",
-    1: "😄",
-    2: "😍",
-    3: "😡",
-    4: "😨",
-    5: "😲",
+    0: "ðŸ˜¢",
+    1: "ðŸ˜„",
+    2: "ðŸ˜",
+    3: "ðŸ˜¡",
+    4: "ðŸ˜¨",
+    5: "ðŸ˜²",
+}
+COLOR_MAP = {
+    0: "#60A5FA",  # Sadness â€” cool sky blue
+    1: "#34D399",  # Joy â€” emerald
+    2: "#F472B6",  # Love â€” soft rose
+    3: "#F87171",  # Anger â€” coral red
+    4: "#A78BFA",  # Fear â€” soft violet
+    5: "#FBBF24",  # Surprise â€” warm amber
+}
+BG_TINT_MAP = {
+    0: "rgba(96, 165, 250, 0.12)",
+    1: "rgba(52, 211, 153, 0.12)",
+    2: "rgba(244, 114, 182, 0.12)",
+    3: "rgba(248, 113, 113, 0.12)",
+    4: "rgba(167, 139, 250, 0.12)",
+    5: "rgba(251, 191, 36, 0.12)",
+}
+CLASS_LIST = np.array([0, 1, 2, 3, 4, 5])
+EMOTION_NAMES = [EMOTION_MAP[k].capitalize() for k in CLASS_LIST]
+EMOTION_COLORS = [COLOR_MAP[k] for k in CLASS_LIST]
+NAME_TO_COLOR = {EMOTION_MAP[k].capitalize(): COLOR_MAP[k] for k in CLASS_LIST}
+
+SAMPLE_PROMPTS = {
+    0: "i feel so exhausted and lonely today like nothing is going right",
+    1: "i am genuinely thrilled and proud of how well our project turned out",
+    2: "i feel so grateful and affectionate toward the people who stand by me",
+    3: "i am furious about how unfairly they handled the entire situation",
+    4: "my heart is racing because i feel nervous and afraid of what happens next",
+    5: "i was completely stunned and amazed when they announced the winner",
 }
 
-CLASS_LIST = np.array([0, 1, 2, 3, 4, 5])
+NAV_ITEMS = [
+    "Overview",
+    "Live Analyzer",
+    "Batch Analyzer",
+    "Model Lab",
+    "Emotion Examples",
+    "Dataset Analytics",
+    "Help & Guide",
+]
 
-# ---------------- Polished CSS + Animations ----------------
+MAX_TIMELINE = 40
+MAX_TRAIN_SAMPLES = 25000
+MAX_BATCH_ROWS = 5000
+
+FALLBACK_SAMPLES = [
+    ("i just feel really helpless and heavy hearted", 4),
+    ("i gave up my internship and am feeling distraught", 4),
+    ("i feel nervous walking home alone in the dark", 4),
+    ("i dont know i feel so lost and empty", 0),
+    ("i feel so stupid and disappointed about failing", 0),
+    ("today feels sad and lonely without my friends", 0),
+    ("i feel like i am actually getting something useful out of it", 1),
+    ("i am thrilled excited and proud of this achievement", 1),
+    ("what a wonderful joyful morning full of energy", 1),
+    ("i feel so much love and tender care for my family", 2),
+    ("she looked at him with sweet romantic affection", 2),
+    ("i adore how loyal loving and supportive you are", 2),
+    ("i feel anger when i see someone treated unfairly", 3),
+    ("stop being so rude and infuriating right now", 3),
+    ("that careless mistake makes me furious and bitter", 3),
+    ("what a surprising turn of events!", 5),
+    ("wow that sudden announcement shocked and amazed me", 5),
+    ("i was completely stunned to see them there", 5),
+]
+
+# ---------------- Refined Minimal CSS ----------------
 st.markdown(
     """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
-    html, body, .reportview-container, .main, .block-container {
-        background: #030617 !important;
-        color: #e6eef8;
-        font-family: 'Inter', system-ui, -apple-system;
+    html, body, [class*="css"] {
+        font-family: 'Inter', system-ui, -apple-system, sans-serif;
     }
 
-    /* ===== Heavy result hero ===== */
-    .result-hero {
-        font-size:72px;
-        text-align:center;
-        padding:18px;
-        border-radius:18px;
-        background: linear-gradient(135deg,#7C4DFF22,#00C2FF22);
-        border:1px solid rgba(124,77,255,0.25);
-        box-shadow: 0 0 40px rgba(124,77,255,0.25);
-        animation: popIn .4s ease;
-    }
-    /* emoji hero */
-    .emoji-hero {
-        font-size:96px;
-        text-align:center;
-        padding:12px 0;
-        line-height:1;
-    }
-    .result-hero small {
-        display:block;
-        font-size:18px;
-        margin-top:6px;
-        color:#cfe6ff;
+    .block-container {
+        padding-top: 1.8rem;
+        padding-bottom: 2.5rem;
+        max-width: 1260px;
     }
 
-    @keyframes popIn {
-        from {transform:scale(.9); opacity:0;}
-        to {transform:scale(1); opacity:1;}
+    .hero-banner {
+        background: linear-gradient(125deg, #131C31 0%, #172038 55%, #1E2448 100%);
+        border: 1px solid #26334D;
+        border-left: 4px solid #6366F1;
+        border-radius: 12px;
+        padding: 1.25rem 1.5rem;
+        margin-bottom: 1.25rem;
+    }
+    .hero-title {
+        font-size: 1.7rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        margin: 0 0 0.25rem 0;
+        letter-spacing: -0.02em;
+    }
+    .hero-sub {
+        font-size: 0.94rem;
+        color: #94A3B8;
+        margin: 0;
     }
 
-    .emotion-chip {
-        display:inline-block;
-        padding:6px 14px;
-        border-radius:999px;
-        background:#111a33;
-        border:1px solid #2a3a66;
-        font-weight:700;
-        margin:4px;
-        box-shadow: 0 0 12px rgba(124,77,255,0.25);
+    .result-card {
+        border-radius: 12px;
+        padding: 1.25rem 1.5rem;
+        display: flex;
+        align-items: center;
+        gap: 1.15rem;
+        border: 1px solid #243044;
+        margin-bottom: 0.75rem;
+    }
+    .result-emoji {
+        font-size: 3.6rem;
+        line-height: 1;
+        flex-shrink: 0;
+    }
+    .result-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+    }
+    .result-kicker {
+        font-size: 0.74rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #94A3B8;
+    }
+    .result-label {
+        font-size: 1.85rem;
+        font-weight: 700;
+        line-height: 1.15;
+    }
+    .result-detail {
+        font-size: 0.9rem;
+        color: #CBD5E1;
     }
 
-    /* ===== Sidebar ===== */
-    section[data-testid="stSidebar"] {
-        min-width: 300px;
-        padding-top: 3cm;
-        padding-bottom: 3cm;
-        display:flex;
-        align-items:center;
-        justify-content:center;
-        background: linear-gradient(180deg, rgba(14,16,32,0.78), rgba(6,8,18,0.62));
-        border-right: 1px solid rgba(120,80,255,0.08);
-        backdrop-filter: blur(8px);
+    .pill-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0.5rem 0 0.25rem 0;
+    }
+    .emo-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.36rem 0.78rem;
+        border-radius: 999px;
+        font-size: 0.84rem;
+        font-weight: 600;
+        border: 1px solid #243044;
+        background: #131C31;
+        color: #F1F5F9;
+    }
+    .emo-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        display: inline-block;
     }
 
-    section[data-testid="stSidebar"] .sidebar-content {
-        width: 86%;
-        display:flex;
-        gap:12px;
-        flex-direction:column;
-        align-items:center;
-        justify-content:center;
-        height: calc(100% - 6cm);
+    .example-item {
+        background: #11192C;
+        border: 1px solid #1E293B;
+        border-radius: 9px;
+        padding: 0.65rem 0.9rem;
+        margin-bottom: 0.45rem;
+        font-size: 0.91rem;
+        color: #E2E8F0;
+        line-height: 1.45;
+    }
+    .example-meta {
+        font-size: 0.76rem;
+        color: #94A3B8;
+        margin-top: 0.2rem;
     }
 
-    /* ===== Neon buttons ===== */
-    section[data-testid="stSidebar"] .stButton>button {
-        width:100%;
-        padding:12px;
-        border-radius:12px;
-        font-weight:700;
-        background: linear-gradient(90deg,#06102a,#081324);
-        color:#ecf6ff;
-        border: 1px solid rgba(130,90,255,0.24);
-        box-shadow: 0 8px 28px rgba(100,60,230,0.12);
-        transition: transform .12s, box-shadow .12s, border-color .12s;
-        cursor:pointer;
+    .sb-brand {
+        font-size: 1.18rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        letter-spacing: -0.01em;
+        margin-bottom: 0.1rem;
+    }
+    .sb-sub {
+        font-size: 0.8rem;
+        color: #94A3B8;
+        margin-bottom: 0.75rem;
+    }
+    .sb-footer {
+        font-size: 0.78rem;
+        color: #94A3B8;
+        line-height: 1.5;
+        padding-top: 0.4rem;
+    }
+    .sb-footer a {
+        color: #818CF8;
+        text-decoration: none;
+        font-weight: 500;
+    }
+    .sb-footer a:hover {
+        text-decoration: underline;
     }
 
-    section[data-testid="stSidebar"] .stButton>button:hover {
-        transform: translateY(-4px) scale(1.02);
-        box-shadow: 0 30px 70px rgba(100,60,230,0.25);
-        border-color: rgba(200,150,255,0.6);
+    .app-footer {
+        margin-top: 2.2rem;
+        padding-top: 0.9rem;
+        border-top: 1px solid #1E293B;
+        font-size: 0.8rem;
+        color: #64748B;
+        text-align: center;
     }
-
-    /* ===== Cards ===== */
-    .card {
-        border-radius:12px;
-        padding:18px;
-        background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
-        box-shadow: 0 18px 48px rgba(2,6,23,0.75);
-        border: 1px solid rgba(120,80,255,0.08);
-        color: #eaf3ff;
-        animation: fadeUp .45s ease both;
-    }
-
-    @keyframes fadeUp {
-        from { opacity:0; transform: translateY(8px); }
-        to { opacity:1; transform: translateY(0px); }
-    }
-
-    /* ===== Examples slide ===== */
-    .examples-box {
-        max-height:60vh;
-        overflow:auto;
-        padding-right:8px;
-        animation: slideLeft .45s ease both;
-    }
-
-    @keyframes slideLeft {
-        from { opacity:0; transform: translateX(12px); }
-        to { opacity:1; transform: translateX(0px); }
-    }
-
-    /* ===== Neon border ===== */
-    .neon-border {
-        border-radius:14px;
-        padding:8px;
-        border: 1px solid rgba(120,80,255,0.08);
-        animation: neonPulse 4.5s ease-in-out infinite;
-    }
-
-    @keyframes neonPulse {
-        0% { box-shadow: 0 0 6px rgba(124,77,255,0.05); }
-        50% { box-shadow: 0 0 26px rgba(124,77,255,0.18); }
-        100% { box-shadow: 0 0 6px rgba(124,77,255,0.05); }
-    }
-
-    @media (max-width:900px) {
-        section[data-testid="stSidebar"] { display:none; }
-        .main > div.block-container { padding-left: 18px; }
+    .app-footer a {
+        color: #818CF8;
+        text-decoration: none;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# ---------------- Sidebar (centered buttons + signature) ----------------
-with st.sidebar:
-    st.markdown('<div class="sidebar-content">', unsafe_allow_html=True)
 
-    if "nav" not in st.session_state:
-        st.session_state.nav = "home"
+# ---------------- Plotting Theme Helper ----------------
+def style_fig(fig, title=None, height=340, margin=None, show_legend=False):
+    """Apply a consistent dark-slate layout to every Plotly figure."""
+    m = margin if margin is not None else dict(l=18, r=18, t=46 if title else 24, b=28)
+    layout_kwargs = dict(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter, system-ui, sans-serif", color="#CBD5E1", size=12),
+        height=height,
+        margin=m,
+        showlegend=show_legend,
+        hoverlabel=dict(
+            bgcolor="#131C31",
+            bordercolor="#334155",
+            font=dict(color="#F8FAFC", family="Inter, system-ui, sans-serif"),
+        ),
+        xaxis=dict(gridcolor="#1E293B", zerolinecolor="#334155", linecolor="#243044"),
+        yaxis=dict(gridcolor="#1E293B", zerolinecolor="#334155", linecolor="#243044"),
+    )
+    if title:
+        layout_kwargs["title"] = dict(
+            text=title,
+            font=dict(size=14, color="#F1F5F9", family="Inter, system-ui, sans-serif"),
+            x=0.0,
+            xanchor="left",
+        )
+    fig.update_layout(**layout_kwargs)
+    return fig
 
-    if st.button("Test Emotions !", key="sb_test"):
-        st.session_state.nav = "test"
-    if st.button("Examples of Emotions", key="sb_examples"):
-        st.session_state.nav = "examples"
-    if st.button("Statistical Analysis", key="sb_stats"):
-        st.session_state.nav = "stats"
-    if st.button("Help & Navigation", key="sb_help"):
-        st.session_state.nav = "help"
 
-    # signature in sidebar
-    st.markdown(f'<div class="author-link">{AUTHOR_TEXT} · <a href="{AUTHOR_LINK}" target="_blank">GitHub</a></div>', unsafe_allow_html=True)
-    st.markdown('</div>', unsafe_allow_html=True)
+def esc(text):
+    """Escape text safely for HTML display."""
+    return html.escape(str(text))
 
-# ---------------- Data loader (supports .csv and .csv.gz) ----------------
+
+# ---------------- Session State & Navigation Callbacks ----------------
+if "nav_radio" not in st.session_state:
+    st.session_state.nav_radio = "Overview"
+if "pred_history" not in st.session_state:
+    st.session_state.pred_history = []
+if "timeline" not in st.session_state:
+    st.session_state.timeline = []
+if "chosen_emo" not in st.session_state:
+    st.session_state.chosen_emo = 1  # Joy selected by default
+if "examples_seed" not in st.session_state:
+    st.session_state.examples_seed = 42
+if "input_text" not in st.session_state:
+    st.session_state.input_text = ""
+if "last_result" not in st.session_state:
+    st.session_state.last_result = None
+
+
+def set_nav(page):
+    st.session_state.nav_radio = page
+
+
+def set_sample_text(text):
+    st.session_state.input_text = text
+
+
+def clear_history():
+    st.session_state.pred_history = []
+    st.session_state.timeline = []
+    st.session_state.last_result = None
+
+
+def shuffle_examples():
+    st.session_state.examples_seed += 1
+
+
+# ---------------- Data Loading ----------------
 @st.cache_data(show_spinner=False)
-def load_csv(path):
-    if not os.path.exists(path):
-        return None
-    try:
-        df = pd.read_csv(path, compression="infer", encoding="utf-8")
-        if df.shape[1] == 2:
-            df.columns = ["text", "label"]
-        df = df.dropna().astype({"text": str, "label": int})
-        return df
-    except Exception:
-        return None
+def load_dataset(path):
+    """Load emotions CSV/CSV.GZ and return (raw_df, dedup_df, eda_stats, is_fallback)."""
+    raw_df = None
+    is_fallback = False
+
+    if os.path.exists(path):
+        try:
+            tmp = pd.read_csv(path, compression="infer", encoding="utf-8")
+            if tmp.shape[1] >= 2:
+                tmp = tmp.iloc[:, :2].copy()
+                tmp.columns = ["text", "label"]
+                raw_df = tmp
+        except Exception:
+            raw_df = None
+
+    if raw_df is None or len(raw_df) < 6:
+        raw_df = pd.DataFrame(FALLBACK_SAMPLES, columns=["text", "label"])
+        is_fallback = True
+
+    null_rows = int(raw_df["text"].isna().sum() + raw_df["label"].isna().sum())
+    cleaned = raw_df.dropna(subset=["text", "label"]).copy()
+    cleaned["text"] = cleaned["text"].astype(str).str.strip()
+    empty_rows = int((cleaned["text"] == "").sum())
+    cleaned = cleaned[cleaned["text"] != ""].copy()
+    cleaned["label"] = cleaned["label"].astype(int)
+    cleaned = cleaned[cleaned["label"].isin(CLASS_LIST)].copy()
+
+    dup_texts = int(cleaned["text"].duplicated().sum())
+    dedup_df = cleaned.drop_duplicates(subset=["text", "label"]).reset_index(drop=True)
+    cleaned["word_count"] = cleaned["text"].str.split().str.len()
+
+    eda_stats = {
+        "raw_rows": int(len(raw_df)),
+        "clean_rows": int(len(cleaned)),
+        "dedup_rows": int(len(dedup_df)),
+        "null_rows": null_rows,
+        "empty_rows": empty_rows,
+        "dup_texts": dup_texts,
+        "mean_words": float(cleaned["word_count"].mean()),
+        "median_words": float(cleaned["word_count"].median()),
+        "max_words": int(cleaned["word_count"].max()),
+        "p99_words": int(np.percentile(cleaned["word_count"], 99)),
+    }
+    return cleaned, dedup_df, eda_stats, is_fallback
 
 
-df = load_csv(CSV_PATH)
-if df is None or df.shape[0] < 6:
-    sample = [
-        ("i just feel really helpless and heavy hearted", 4),
-        ("i gave up my internship and am feeling distraught", 4),
-        ("i dont know i feel so lost", 0),
-        ("i feel so stupid that i realise it so late", 0),
-        ("i feel like i am actually getting something useful out of it", 1),
-        ("i feel anger when i see a parent beating a child", 3),
-        ("what a surprising turn of events!", 5),
-        ("wow that shocked me", 5),
-    ]
-    df = pd.DataFrame(sample, columns=["text", "label"])
+# ---------------- Model Suite Training ----------------
+def _align_probs(raw_probs, model_classes):
+    """Map model probabilities onto canonical CLASS_LIST [0..5]."""
+    aligned = np.zeros(len(CLASS_LIST), dtype=float)
+    for idx, cls in enumerate(model_classes):
+        cls_int = int(cls)
+        if 0 <= cls_int < len(CLASS_LIST) and idx < len(raw_probs):
+            aligned[cls_int] = float(raw_probs[idx])
+    total = aligned.sum()
+    if total > 0:
+        aligned /= total
+    return aligned
 
 
-@st.cache_resource(show_spinner=False)
-def build_fast_model_safe(df_local, n_features=2**16, max_train_samples=20000):
-    """
-    Robust fast model builder:
-    - Samples up to max_train_samples for speed
-    - Tries HashingVectorizer + SGDClassifier (class_weight='balanced')
-    - If that fails, falls back to TF-IDF + LogisticRegression (small) — better than Dummy
-    Returns: (vectorizer, clf, present_classes, model_kind)
-    model_kind in {'hash_sgd', 'tfidf_lr', 'dummy', 'none'}
-    """
-    try:
-        df_local = df_local.dropna(subset=["text", "label"])
-        df_local["text"] = df_local["text"].astype(str)
-        df_local["label"] = df_local["label"].astype(int)
-    except Exception:
-        return None, None, np.array([]), "none"
-
-    # speed: sample if too large
-    if df_local.shape[0] > max_train_samples:
-        df_sample = df_local.sample(max_train_samples, random_state=42)
+def _predict_probs_matrix(vec, clf, texts):
+    """Vectorized probability extraction aligned to CLASS_LIST."""
+    X = vec.transform(texts)
+    if hasattr(clf, "predict_proba"):
+        raw = clf.predict_proba(X)
+    elif hasattr(clf, "decision_function"):
+        scores = np.asarray(clf.decision_function(X), dtype=float)
+        if scores.ndim == 1:
+            scores = np.column_stack([-scores, scores])
+        scores -= scores.max(axis=1, keepdims=True)
+        ex = np.exp(scores)
+        raw = ex / ex.sum(axis=1, keepdims=True)
     else:
-        df_sample = df_local
+        preds = clf.predict(X)
+        raw = np.zeros((len(texts), len(clf.classes_)), dtype=float)
+        cls_to_idx = {c: i for i, c in enumerate(clf.classes_)}
+        for r, p in enumerate(preds):
+            raw[r, cls_to_idx.get(p, 0)] = 1.0
+
+    aligned = np.zeros((len(texts), len(CLASS_LIST)), dtype=float)
+    for idx, cls in enumerate(clf.classes_):
+        cls_int = int(cls)
+        if 0 <= cls_int < len(CLASS_LIST):
+            aligned[:, cls_int] = raw[:, idx]
+    row_sums = aligned.sum(axis=1, keepdims=True)
+    row_sums[row_sums == 0] = 1.0
+    return aligned / row_sums
+
+
+@st.cache_resource(show_spinner="Training emotion classifiersâ€¦")
+def train_model_suite(df_dedup, max_samples=MAX_TRAIN_SAMPLES):
+    """
+    Train and evaluate two balanced SGD classifiers on the same stratified split:
+      1) tfidf_sgd: TF-IDF (12k, 1-2 n-grams) + SGDClassifier(loss='log_loss')
+      2) hash_sgd:  HashingVectorizer (2^16, 1-2 n-grams) + SGDClassifier(loss='log_loss')
+    Uses .fit() with class_weight='balanced' (compatible with scikit-learn >= 1.3).
+    """
+    n_avail = len(df_dedup)
+    if n_avail > max_samples:
+        df_sample, _ = train_test_split(
+            df_dedup,
+            train_size=max_samples,
+            stratify=df_dedup["label"],
+            random_state=42,
+        )
+    else:
+        df_sample = df_dedup.copy()
 
     texts = df_sample["text"].tolist()
     y = df_sample["label"].values
-    if len(texts) == 0:
-        return None, None, np.array([]), "none"
+    unique_cls = np.unique(y)
+    can_stratify = len(unique_cls) >= 2 and np.min(np.bincount(y)[unique_cls]) >= 2
 
-    present_classes = np.unique(y)
-
-    # TRY 1: Hashing + SGD (fast), with class_weight balanced to avoid majority bias
-    try:
-        vec_h = HashingVectorizer(n_features=n_features, alternate_sign=False, ngram_range=(1,2))
-        clf_sgd = SGDClassifier(loss="log", max_iter=1000, tol=1e-3, random_state=42, class_weight="balanced")
-        X = vec_h.transform(texts)
-        clf_sgd.partial_fit(X, y, classes=present_classes)
-        return vec_h, clf_sgd, present_classes, "hash_sgd"
-    except Exception:
-        # TRY 2: TF-IDF + LogisticRegression (smaller, more stable)
-        try:
-            tf = TfidfVectorizer(max_features=3000, ngram_range=(1,2))
-            Xtf = tf.fit_transform(texts)
-            lr = LogisticRegression(max_iter=600)
-            lr.fit(Xtf, y)
-            return tf, lr, present_classes, "tfidf_lr"
-        except Exception:
-            # TRY 3: Dummy fallback (most frequent) — last resort
-            try:
-                vec_h2 = HashingVectorizer(n_features=n_features, alternate_sign=False, ngram_range=(1,2))
-                dummy = DummyClassifier(strategy="most_frequent")
-                X2 = vec_h2.transform(texts)
-                dummy.fit(X2, y)
-                return vec_h2, dummy, present_classes, "dummy"
-            except Exception:
-                return None, None, present_classes, "none"
-
-
-# Build model (cached) and show debug info
-vec, clf, used_classes, model_kind = build_fast_model_safe(df)
-
-
-def fast_predict(text):
-    """
-    Predict with whichever vectorizer+clf returned.
-    Returns (label_int, label_name) or None if model missing.
-    """
-    if vec is None or clf is None:
-        return None
-    try:
-        Xq = vec.transform([text])
-        lab = int(clf.predict(Xq)[0])
-        return lab, EMOTION_MAP.get(lab, str(lab))
-    except Exception:
-        return None
-
-
-# --- robust confidence extractor ---
-def get_proba_and_confidence(clf_local, vec_local, text):
-    """
-    Returns (probs_array, max_confidence_float).
-    Works with predict_proba, decision_function (softmax), or fallback.
-    """
-    if clf_local is None or vec_local is None:
-        return None, 0.0
-    try:
-        Xq = vec_local.transform([text])
-        if hasattr(clf_local, "predict_proba"):
-            probs = clf_local.predict_proba(Xq)[0]
-            conf = float(max(probs))
-            return probs, conf
-        # fallback: decision_function -> softmax
-        if hasattr(clf_local, "decision_function"):
-            dfv = clf_local.decision_function(Xq)
-            arr = np.array(dfv)
-            if arr.ndim == 0 or arr.shape == ():
-                vals = np.array([-arr, arr])
-            else:
-                vals = arr[0] if arr.ndim > 1 else arr
-            ex = np.exp(vals - np.max(vals))
-            probs = ex / ex.sum()
-            conf = float(np.max(probs))
-            return probs, conf
-    except Exception:
-        pass
-    # last resort: one-hot on prediction
-    try:
-        pred = int(clf_local.predict(vec_local.transform([text]))[0])
-        probs = np.zeros(len(CLASS_LIST))
-        idx = list(CLASS_LIST).index(pred) if pred in CLASS_LIST else 0
-        probs[idx] = 1.0
-        return probs, 1.0
-    except Exception:
-        return None, 0.0
-
-
-# --- TF-IDF builder + similar-sentences helper (single canonical copy) ---
-@st.cache_data(show_spinner=False)
-def build_tfidf_for_similarity(texts, max_features=4000):
-    """Build or fit a TfidfVectorizer used for quick similarity lookups."""
-    vec_local = TfidfVectorizer(max_features=max_features, ngram_range=(1, 2))
-    if not texts:
-        vec_local.fit(["dummy"])
-        return vec_local
-    vec_local.fit(texts)
-    return vec_local
-
-
-@st.cache_data(show_spinner=False)
-def similar_sentences_tfidf(query, texts, k=3, max_features=4000):
-    """Return top-k most similar texts to query using cached TF-IDF."""
-    if not texts:
-        return []
-    tvec = build_tfidf_for_similarity(texts, max_features=max_features)
-    A = tvec.transform(texts)
-    q = tvec.transform([query])
-    sims = cosine_similarity(q, A)[0]
-    idx = np.argsort(-sims)[:k]
-    return [texts[i] for i in idx if i < len(texts)]
-
-
-# ---------------- prediction history for export ----------------
-if "pred_history" not in st.session_state:
-    st.session_state.pred_history = []  # list of dicts: {"text","label","label_name","ts"}
-
-# store last N for realtime strip chart
-if "timeline" not in st.session_state:
-    st.session_state.timeline = []  # list of dicts: {"ts","label","emoji","conf","intensity"}
-MAX_TIMELINE = 40
-
-
-# ---------------- UI header + small author badge ----------------
-st.markdown('<div class="neon-border" style="padding:10px; margin-bottom:10px;">', unsafe_allow_html=True)
-st.markdown("<h2 style='margin:0'>Emotion Studio — Fast & Animated</h2>", unsafe_allow_html=True)
-st.markdown("<p style='margin:0; color:#9fbbe0'>Dark • Neon • Smooth transitions • Exportable</p>", unsafe_allow_html=True)
-st.markdown('</div>', unsafe_allow_html=True)
-
-# top-right tiny signature
-st.markdown(
-    f'<div style="position:fixed; right:18px; top:12px; color:#9aaed3; font-size:12px">{AUTHOR_TEXT} · <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a></div>',
-    unsafe_allow_html=True,
-)
-
-# ---------------- Navigation ----------------
-nav = st.session_state.get("nav", "home")
-AUTHOR_TEXT = "Code Author — Harsh Raundal"
-AUTHOR_LINK = "https://github.com/BlacklegCODE"
-
-# ---------------- PAGES ----------------
-if nav == "test":
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.subheader("Test Emotions !")
-    st.write("Type a sentence and press Check. Prediction is fast (Hashing + SGD).")
-    thresh = 0.35
-    user_text = st.text_area("Your sentence", height=160, key="input_text")
-
-    if st.button("Check", key="btn_check"):
-        if not user_text or user_text.strip() == "":
-            st.warning("Write a sentence first.")
-        else:
-            res = fast_predict(user_text)
-            probs, conf = get_proba_and_confidence(clf, vec, user_text)
-
-            if res is None:
-                st.info("Model not available. Showing closest examples.")
-                sims = similar_sentences_tfidf(user_text, df["text"].astype(str).tolist(), k=3)
-                st.markdown("**Closest examples:**")
-                for s in sims:
-                    st.write("• " + s)
-
-            else:
-                lab, name = res
-                emoji = EMOJI_MAP.get(int(lab), "❓")
-
-                intensity = 50
-
-                # ----- stable gauge (single element, safe) -----
-                target_val = int(round(conf * 100)) if conf else 0
-                figg = go.Figure(go.Indicator(
-                    mode="gauge+number",
-                    value=target_val,
-                    gauge={'axis': {'range': [0, 100]}},
-                    title={'text': f"{name.upper()} — confidence"},
-                    number={'suffix': "%"}
-                ))
-                figg.update_layout(height=260, margin=dict(l=10, r=10, t=40, b=10))
-                st.plotly_chart(figg, use_container_width=True)
-
-                # ----- threshold hide -----
-                if conf < thresh:
-                    st.warning(f"Low confidence ({conf:.2f}) — hidden.")
-                    show_label = False
-                else:
-                    show_label = True
-                    st.markdown(
-                        f'<div class="result-hero emoji-hero">{emoji}<br><small>{name.upper()}</small></div>',
-                        unsafe_allow_html=True
-                    )
-
-                # similar examples
-                sims = similar_sentences_tfidf(
-                    user_text,
-                    df[df["label"] == lab]["text"].astype(str).tolist(),
-                    k=3
-                )
-                st.markdown("**Similar examples:**")
-                for s in sims:
-                    st.write("• " + s)
-
-                # save history
-                st.session_state.pred_history.append({
-                    "text": user_text,
-                    "label": int(lab),
-                    "label_name": name,
-                    "emoji": emoji,
-                    "confidence": float(conf or 0),
-                    "intensity": int(intensity),
-                    "ts": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
-                })
-
-                # timeline
-                st.session_state.timeline.append({
-                    "ts": pd.Timestamp.now(),
-                    "label": int(lab),
-                    "emoji": emoji,
-                    "conf": float(conf or 0),
-                    "intensity": int(intensity)
-                })
-
-                if len(st.session_state.timeline) > MAX_TIMELINE:
-                    st.session_state.timeline = st.session_state.timeline[-MAX_TIMELINE:]
-
-    # --- realtime timeline plot (last N preds) ---
-    if st.session_state.timeline:
-        tl = st.session_state.timeline
-        df_tl = pd.DataFrame(tl)
-        # ensure ts for plotting (convert if needed)
-        if not pd.api.types.is_datetime64_any_dtype(df_tl["ts"]):
-            df_tl["ts"] = pd.to_datetime(df_tl["ts"])
-        df_tl["ts_str"] = df_tl["ts"].dt.strftime("%H:%M:%S")
-        # y is label index for plotting
-        df_tl["y"] = df_tl["label"].astype(int)
-        # build scatter line with emoji hover (use customdata)
-        fig_t = go.Figure()
-        fig_t.add_trace(go.Scatter(
-            x=df_tl["ts_str"],
-            y=df_tl["y"],
-            mode="lines+markers",
-            marker=dict(size=(8 + (df_tl["intensity"] / 10)).tolist()),
-            line=dict(width=2),
-            text=df_tl["emoji"],
-            customdata=np.stack([df_tl["emoji"], df_tl["conf"], df_tl["intensity"]], axis=1),
-            hovertemplate="<b>%{x}</b><br>Emotion: %{y}<br>Emoji: %{customdata[0]}<br>Conf: %{customdata[1]:.2f}<br>Intensity: %{customdata[2]}<extra></extra>"
-        ))
-        fig_t.update_yaxes(tickmode="array",
-                           tickvals=list(sorted(list(EMOTION_MAP.keys()))),
-                           ticktext=[EMOTION_MAP[k].capitalize() for k in sorted(EMOTION_MAP.keys())])
-        fig_t.update_layout(title="Realtime Predictions timeline", margin=dict(l=20, r=20, t=30, b=20), height=300)
-        st.plotly_chart(fig_t, use_container_width=True)
-
-    # export predictions history button
-    if st.session_state.pred_history:
-        hist_df = pd.DataFrame(st.session_state.pred_history)
-        # ensure emoji/conf/intensity columns exist
-        if "emoji" not in hist_df.columns:
-            hist_df["emoji"] = hist_df["label"].map(lambda x: EMOJI_MAP.get(int(x), "❓"))
-        if "confidence" not in hist_df.columns:
-            hist_df["confidence"] = 0.0
-        if "intensity" not in hist_df.columns:
-            hist_df["intensity"] = 50
-        csv_bytes = hist_df.to_csv(index=False).encode("utf-8")
-        st.download_button("Download predictions (CSV)", data=csv_bytes, file_name="predictions_history.csv", mime="text/csv")
-
-    # author small footer here
-    st.markdown(
-        f'<div style="margin-top:10px; font-size:12px; color:#9aaed3">{AUTHOR_TEXT} · <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a></div>',
-        unsafe_allow_html=True
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
-
-elif nav == "examples":
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.subheader("Examples of Emotions")
-    st.write("Click a center button to show examples on the right. Surprise included.")
-    c1, c2, c3 = st.columns([0.18, 0.24, 0.58])
-    emo_buttons = [("Sadness", 0), ("Joy", 1), ("Love", 2), ("Anger", 3), ("Fear", 4), ("Surprise", 5)]
-    with c2:
-        for nm, id_ in emo_buttons:
-            if st.button(nm, key=f"emo_button_{id_}"):
-                st.session_state.chosen_emo = int(id_)
-    with c3:
-        st.markdown('<div class="examples-box card">', unsafe_allow_html=True)
-        chosen = st.session_state.get("chosen_emo", None)
-        if chosen is None:
-            st.info("Pick an emotion from center to see examples.")
-        else:
-            examples = df[df["label"] == chosen]["text"].astype(str).tolist()
-            if not examples:
-                st.write("No examples in dataset for this emotion.")
-            else:
-                st.markdown(f"### Top {min(10, len(examples))} — {EMOTION_MAP[chosen].upper()}")
-                # show and allow selection for export
-                for i, ex in enumerate(examples[:10]):
-                    st.write(f"{i+1}. {ex}")
-                # download displayed examples
-                disp_df = pd.DataFrame({"example": examples[:10]})
-                csv_bytes = disp_df.to_csv(index=False).encode("utf-8")
-                st.download_button(f"Download {EMOTION_MAP[chosen]} examples (CSV)", data=csv_bytes,
-                                   file_name=f"examples_{EMOTION_MAP[chosen]}.csv", mime="text/csv")
-        st.markdown('</div>', unsafe_allow_html=True)
-    # small signature
-    st.markdown(
-        f'<div style="margin-top:10px; font-size:12px; color:#9aaed3">{AUTHOR_TEXT} · <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a></div>',
-        unsafe_allow_html=True
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
-
-elif nav == "stats":
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.subheader("Statistical Analysis")
-    counts = df["label"].value_counts().reindex(sorted(EMOTION_MAP.keys())).fillna(0).astype(int)
-    counts.index = [EMOTION_MAP[k].capitalize() for k in counts.index]
-
-    fig_bar = px.bar(x=counts.index, y=counts.values, labels={"x": "Emotion", "y": "Count"}, title="Emotion Counts")
-    fig_bar.update_traces(marker_color=['#7C4DFF', '#00C2FF', '#FF6B6B', '#FFB86B', '#7EE787', '#FFD86B'],
-                          hovertemplate="<b>%{x}</b><br>Count: %{y}<extra></extra>")
-    st.plotly_chart(fig_bar, use_container_width=True)
-
-    fig_pie = px.pie(names=counts.index, values=counts.values, title="Distribution", hole=0.35)
-    fig_pie.update_traces(textinfo='percent+label', hoverinfo='label+value')
-    st.plotly_chart(fig_pie, use_container_width=True)
-
-    df["word_count"] = df["text"].astype(str).apply(lambda s: len(s.split()))
-    wc = df.groupby("label")["word_count"].mean().reset_index().rename(columns={"word_count": "avg_words"})
-    wc["emotion"] = wc["label"].map(EMOTION_MAP)
-    fig_wc = px.bar(wc, x="emotion", y="avg_words", title="Avg words per sentence by emotion")
-    fig_wc.update_traces(hovertemplate="<b>%{x}</b><br>Avg words: %{y:.2f}<extra></extra>")
-    st.plotly_chart(fig_wc, use_container_width=True)
-
-    # allow download of full counts & wc as CSV
-    counts_df = pd.DataFrame({"emotion": counts.index, "count": counts.values})
-    csv_counts = counts_df.to_csv(index=False).encode("utf-8")
-    st.download_button("Download counts (CSV)", data=csv_counts, file_name="emotion_counts.csv", mime="text/csv")
-
-    st.markdown(
-        f'<div style="margin-top:10px; font-size:12px; color:#9aaed3">{AUTHOR_TEXT} · <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a></div>',
-        unsafe_allow_html=True
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
-
-else:
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    if nav == "help":
-        st.subheader("Help & Navigation")
-        st.write("""
-        • Sidebar: use the four centered buttons.  
-        • Test Emotions: type → Check → fast prediction + similar examples.  
-        • Examples: click center button → top examples appear right + download.  
-        • Stats: bar, pie, avg words + download counts.
-        """)
-        st.write(f"Data loaded from: `{CSV_PATH}`")
-
-        # prominent author block on help page
-        st.markdown(
-            f'<div style="margin-top:8px; padding:10px; border-radius:8px; background:rgba(120,80,255,0.02); color:#cfe6ff;">{AUTHOR_TEXT} — <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a></div>',
-            unsafe_allow_html=True
+    if len(texts) >= 12 and can_stratify:
+        X_train, X_test, y_train, y_test = train_test_split(
+            texts, y, test_size=0.2, stratify=y, random_state=42
         )
     else:
-        st.subheader("Welcome — Emotion Studio")
-        st.write("Use the sidebar to navigate. Sidebar buttons are centered and styled neon.")
-    st.markdown('</div>', unsafe_allow_html=True)
+        X_train, X_test, y_train, y_test = texts, texts, y, y
 
-AUTHOR_TEXT = "Code Author — Harsh Raundal"
-AUTHOR_LINK = "https://github.com/BlacklegCODE"
-# ---------------- footer signature ----------------
+    suite = {"models": {}, "train_rows": len(X_train), "test_rows": len(X_test)}
+
+    # Edge case: single class fallback
+    if len(np.unique(y_train)) < 2:
+        vec_d = HashingVectorizer(n_features=2**12, alternate_sign=False)
+        dummy = DummyClassifier(strategy="most_frequent")
+        dummy.fit(vec_d.transform(X_train), y_train)
+        entry = {
+            "label": "Dummy Fallback",
+            "vec": vec_d,
+            "clf": dummy,
+            "accuracy": 1.0,
+            "macro_f1": 1.0,
+            "weighted_f1": 1.0,
+            "train_time": 0.0,
+            "cm": confusion_matrix(y_test, dummy.predict(vec_d.transform(X_test)), labels=CLASS_LIST),
+            "report": {},
+            "feature_space": "N/A",
+            "explainable": False,
+        }
+        suite["models"]["tfidf_sgd"] = entry
+        suite["models"]["hash_sgd"] = entry
+        return suite
+
+    # Model 1: TF-IDF + SGD (log_loss, balanced) â€” primary, explainable
+    t0 = time.perf_counter()
+    tfidf = TfidfVectorizer(max_features=12000, ngram_range=(1, 2), sublinear_tf=True, min_df=2)
+    Xtr_tf = tfidf.fit_transform(X_train)
+    Xte_tf = tfidf.transform(X_test)
+    clf_tf = SGDClassifier(
+        loss="log_loss",
+        alpha=1e-5,
+        max_iter=1000,
+        tol=1e-3,
+        random_state=42,
+        class_weight="balanced",
+    )
+    clf_tf.fit(Xtr_tf, y_train)
+    pred_tf = clf_tf.predict(Xte_tf)
+    t_tf = time.perf_counter() - t0
+
+    # Extract top predictive terms per class
+    feat_names = tfidf.get_feature_names_out()
+    top_keywords = {}
+    if hasattr(clf_tf, "coef_") and clf_tf.coef_.shape[0] == len(clf_tf.classes_):
+        for idx, cls in enumerate(clf_tf.classes_):
+            order = np.argsort(clf_tf.coef_[idx])[-15:][::-1]
+            top_keywords[int(cls)] = [
+                (str(feat_names[j]), float(clf_tf.coef_[idx, j])) for j in order
+            ]
+
+    suite["models"]["tfidf_sgd"] = {
+        "label": "TF-IDF + SGD (Recommended)",
+        "short_label": "TF-IDF + SGD",
+        "vec": tfidf,
+        "clf": clf_tf,
+        "accuracy": float(accuracy_score(y_test, pred_tf)),
+        "macro_f1": float(f1_score(y_test, pred_tf, average="macro", zero_division=0)),
+        "weighted_f1": float(f1_score(y_test, pred_tf, average="weighted", zero_division=0)),
+        "train_time": float(t_tf),
+        "cm": confusion_matrix(y_test, pred_tf, labels=CLASS_LIST),
+        "report": classification_report(
+            y_test, pred_tf, labels=CLASS_LIST, target_names=EMOTION_NAMES,
+            output_dict=True, zero_division=0
+        ),
+        "feature_space": f"{len(feat_names):,} n-grams",
+        "explainable": True,
+        "top_keywords": top_keywords,
+    }
+
+    # Model 2: HashingVectorizer + SGD (log_loss, balanced) â€” fixed-memory streaming baseline
+    t0 = time.perf_counter()
+    hvec = HashingVectorizer(n_features=2**16, alternate_sign=False, ngram_range=(1, 2))
+    Xtr_h = hvec.transform(X_train)
+    Xte_h = hvec.transform(X_test)
+    clf_h = SGDClassifier(
+        loss="log_loss",
+        alpha=1e-5,
+        max_iter=1000,
+        tol=1e-3,
+        random_state=42,
+        class_weight="balanced",
+    )
+    clf_h.fit(Xtr_h, y_train)
+    pred_h = clf_h.predict(Xte_h)
+    t_h = time.perf_counter() - t0
+
+    suite["models"]["hash_sgd"] = {
+        "label": "Hashing + SGD (Memory-Efficient)",
+        "short_label": "Hashing + SGD",
+        "vec": hvec,
+        "clf": clf_h,
+        "accuracy": float(accuracy_score(y_test, pred_h)),
+        "macro_f1": float(f1_score(y_test, pred_h, average="macro", zero_division=0)),
+        "weighted_f1": float(f1_score(y_test, pred_h, average="weighted", zero_division=0)),
+        "train_time": float(t_h),
+        "cm": confusion_matrix(y_test, pred_h, labels=CLASS_LIST),
+        "report": classification_report(
+            y_test, pred_h, labels=CLASS_LIST, target_names=EMOTION_NAMES,
+            output_dict=True, zero_division=0
+        ),
+        "feature_space": "65,536 hashed buckets",
+        "explainable": False,
+        "top_keywords": {},
+    }
+    return suite
+
+
+
+# ---------------- Initialize Data & Models ----------------
+df_clean, df_dedup, eda_stats, is_fallback = load_dataset(CSV_PATH)
+model_suite = train_model_suite(df_dedup)
+sim_index = build_similarity_index(df_dedup)
+
+
+# ---------------- Sidebar ----------------
+with st.sidebar:
+    st.markdown('<div class="sb-brand">ðŸ§  Emotion Studio</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sb-sub">6-Class NLP Emotion Intelligence</div>', unsafe_allow_html=True)
+
+    nav = st.radio(
+        "Navigation",
+        NAV_ITEMS,
+        key="nav_radio",
+        label_visibility="collapsed",
+    )
+
+    st.divider()
+    model_choice = st.selectbox(
+        "Active Classifier",
+        options=["tfidf_sgd", "hash_sgd"],
+        format_func=lambda k: model_suite["models"][k]["label"],
+        key="active_model_key",
+        help="Switch live between explainable TF-IDF + SGD and fixed-memory Hashing + SGD.",
+    )
+    active_model = model_suite["models"][model_choice]
+
+    st.caption(
+        f"**Dataset:** {eda_stats['raw_rows']:,} rows  \n"
+        f"**Accuracy:** {active_model['accuracy'] * 100:.1f}%  \n"
+        f"**Macro F1:** {active_model['macro_f1']:.3f}"
+    )
+
+    st.divider()
+    st.markdown(
+        f'<div class="sb-footer">{esc(AUTHOR_TEXT)}<br>'
+        f'<a href="{AUTHOR_LINK}" target="_blank">github.com/BlacklegCODE â†—</a></div>',
+        unsafe_allow_html=True,
+    )
+
+if is_fallback:
+    st.info(
+        f"`{CSV_PATH}` was not found or had fewer than 6 rows, so Emotion Studio loaded a built-in demo sample.",
+        icon="â„¹ï¸",
+    )
+
+# Shared Page Header
 st.markdown(
-    f"""
-    <div style="position:fixed; right:18px; bottom:8px; color:#9aaed3; font-size:12px">
-        {AUTHOR_TEXT} • <a href="{AUTHOR_LINK}" target="_blank" style="color:#7c9cff">GitHub</a>
+    """
+    <div class="hero-banner">
+        <p class="hero-title">Emotion Studio</p>
+        <p class="hero-sub">Classify text across six emotions with balanced SGD models, live word-weight explainability, batch CSV scoring, and SVD/LDA diagnostics.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
-# ------------- End -------------
+            )
+            fig_t.update_xaxes(title="Prediction #", dtick=1)
+            st.plotly_chart(fig_t, width="stretch")
+
+    # Prediction history table + CSV export
+    if st.session_state.pred_history:
+        hist_df = pd.DataFrame(st.session_state.pred_history)
+        with st.expander(f"Prediction History ({len(hist_df)} entries)", expanded=False):
+            disp_hist = hist_df.copy()
+            disp_hist["confidence_pct"] = disp_hist["confidence"] * 100.0
+            st.dataframe(
+                disp_hist[["ts", "emoji", "label_name", "confidence_pct", "model", "text"]],
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "ts": "Timestamp",
+                    "emoji": st.column_config.TextColumn("", width="small"),
+                    "label_name": "Emotion",
+                    "confidence_pct": st.column_config.ProgressColumn(
+                        "Confidence", format="%.1f%%", min_value=0, max_value=100
+                    ),
+                    "model": "Model",
+                    "text": "Input Text",
+                },
+            )
+            b1, b2 = st.columns([3, 1])
+            with b1:
+                st.download_button(
+                    "Download predictions (CSV)",
+                    data=hist_df.to_csv(index=False).encode("utf-8"),
+                    file_name="predictions_history.csv",
+                    mime="text/csv",
+                    width="stretch",
+                )
+            with b2:
+                st.button("Clear History", on_click=clear_history, width="stretch")
+                
